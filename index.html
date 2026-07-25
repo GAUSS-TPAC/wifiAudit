@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>wifiAUdit — audit de ta propre box WiFi</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --border: #2a2f3a; --text: #e6e8eb;
+    --muted: #8b93a1; --accent: #4f9dff; --danger: #ff5c5c; --ok: #5cd68a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    background: var(--bg); color: var(--text); font-family: system-ui, sans-serif;
+    max-width: 900px; margin: 0 auto; padding: 24px 16px 80px;
+  }
+  h1 { font-size: 1.4rem; margin-bottom: 4px; }
+  .subtitle { color: var(--muted); font-size: .9rem; margin-bottom: 24px; }
+  .warning {
+    background: #3a1f1f; border: 1px solid var(--danger); color: #ffb3b3;
+    padding: 12px 16px; border-radius: 8px; margin-bottom: 24px; font-size: .9rem;
+  }
+  .step {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 18px 20px; margin-bottom: 16px; opacity: .45; pointer-events: none; transition: opacity .2s;
+  }
+  .step.active { opacity: 1; pointer-events: auto; }
+  .step h2 { font-size: 1rem; margin: 0 0 12px; display: flex; align-items: center; gap: 8px; }
+  .step h2 .num {
+    background: var(--accent); color: #fff; width: 22px; height: 22px; border-radius: 50%;
+    display: inline-flex; align-items: center; justify-content: center; font-size: .75rem;
+  }
+  select, input[type=text], input[type=number] {
+    background: #0f1115; border: 1px solid var(--border); color: var(--text);
+    padding: 8px 10px; border-radius: 6px; font-size: .9rem; width: 100%; margin-top: 4px;
+  }
+  label { font-size: .85rem; color: var(--muted); display: block; margin-top: 10px; }
+  button {
+    background: var(--accent); color: #fff; border: none; padding: 9px 16px;
+    border-radius: 6px; cursor: pointer; font-size: .9rem; margin-top: 12px;
+  }
+  button:disabled { background: #3a3f4a; cursor: not-allowed; }
+  button.secondary { background: #2a2f3a; }
+  table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: .85rem; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+  tr.selectable { cursor: pointer; }
+  tr.selectable:hover { background: #1f2430; }
+  tr.selected { background: #1c3350; }
+  .log {
+    background: #000; border-radius: 6px; padding: 10px 12px; font-family: monospace;
+    font-size: .78rem; max-height: 160px; overflow-y: auto; margin-top: 12px; color: #9be89b;
+  }
+  .status { font-size: .85rem; margin-top: 8px; }
+  .status.ok { color: var(--ok); }
+  .status.err { color: var(--danger); }
+  .checkline { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: .85rem; }
+  .checkline input { width: auto; margin: 0; }
+  code { background: #000; padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+
+<h1>wifiAUdit</h1>
+<div class="subtitle">Audit WPA/WPA2 — à usage strictement personnel, sur ta propre box.</div>
+
+<div class="warning">
+  ⚠️ N'utilise cet outil que sur un réseau WiFi qui t'appartient. Toute utilisation
+  contre un réseau qui n'est pas le tien est illégale. À chaque cible, l'outil te
+  demandera de retaper le SSID exact pour confirmer.
+</div>
+
+<div class="step active" id="step-health">
+  <h2><span class="num">0</span> Vérification de l'environnement</h2>
+  <div id="health-out" class="status">Vérification en cours...</div>
+</div>
+
+<div class="step" id="step-scan">
+  <h2><span class="num">1</span> Choisir l'interface et scanner</h2>
+  <label for="iface-select">Interface WiFi</label>
+  <select id="iface-select"></select>
+  <button id="btn-scan">Lancer le scan (15s)</button>
+  <div id="scan-log" class="log" style="display:none"></div>
+  <table id="net-table" style="display:none">
+    <thead><tr><th>SSID</th><th>BSSID</th><th>Canal</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</div>
+
+<div class="step" id="step-confirm">
+  <h2><span class="num">2</span> Confirmer la cible (obligatoire)</h2>
+  <label>BSSID sélectionné</label>
+  <input type="text" id="conf-bssid" readonly>
+  <label>Retape le SSID exact de <strong>ta</strong> box</label>
+  <input type="text" id="conf-ssid1" placeholder="SSID">
+  <label>Retape-le une seconde fois</label>
+  <input type="text" id="conf-ssid2" placeholder="SSID (confirmation)">
+  <div class="checkline">
+    <input type="checkbox" id="conf-ack">
+    <label for="conf-ack" style="margin:0">Je confirme que ce réseau m'appartient et que j'ai le droit de l'auditer.</label>
+  </div>
+  <button id="btn-confirm">Confirmer la cible</button>
+  <div id="confirm-status" class="status"></div>
+</div>
+
+<div class="step" id="step-capture">
+  <h2><span class="num">3</span> Capture (PMKID / handshake)</h2>
+  <p style="color:var(--muted); font-size:.85rem">Passive — pas de désauthentification. Si rien n'est capturé, réessaie ou attends qu'un appareil se reconnecte.</p>
+  <button id="btn-capture">Lancer la capture (30s)</button>
+  <div id="capture-log" class="log" style="display:none"></div>
+  <div id="capture-status" class="status"></div>
+</div>
+
+<div class="step" id="step-crack">
+  <h2><span class="num">4</span> Cassage par dictionnaire</h2>
+  <label>Chemin de la wordlist</label>
+  <input type="text" id="wordlist-path" placeholder="/usr/share/wordlists/rockyou.txt">
+  <button id="btn-crack">Lancer le cassage</button>
+  <div id="crack-log" class="log" style="display:none"></div>
+  <div id="crack-status" class="status"></div>
+</div>
+
+<div class="step" id="step-cleanup">
+  <h2><span class="num">5</span> Nettoyage</h2>
+  <button class="secondary" id="btn-cleanup">Remettre la carte en mode normal</button>
+  <div id="cleanup-status" class="status"></div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let selectedNetwork = null;
+
+async function api(path, opts) {
+  const res = await fetch(path, Object.assign({ headers: { "Content-Type": "application/json" } }, opts));
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "erreur inconnue");
+  return data;
+}
+
+function unlock(stepId) {
+  $(stepId).classList.add("active");
+}
+
+async function pollJob(logEl, onDone) {
+  logEl.style.display = "block";
+  const seen = new Set();
+  while (true) {
+    const job = await api("/api/job/status");
+    (job.log || []).forEach(line => {
+      if (!seen.has(line)) {
+        seen.add(line);
+        logEl.textContent += line + "\n";
+        logEl.scrollTop = logEl.scrollHeight;
+      }
+    });
+    if (job.status === "done") { onDone(null, job.result); return; }
+    if (job.status === "error") { onDone(job.result && job.result.error || "erreur", null); return; }
+    await new Promise(r => setTimeout(r, 1000));
+  }
+}
+
+async function init() {
+  try {
+    const h = await api("/api/health");
+    if (!h.root) {
+      $("health-out").innerHTML = "Le backend ne tourne pas en root. Relance : <code>sudo python3 backend.py</code>";
+      $("health-out").className = "status err";
+      return;
+    }
+    if (h.missing_tools.length) {
+      $("health-out").textContent = "Outils manquants : " + h.missing_tools.join(", ");
+      $("health-out").className = "status err";
+      return;
+    }
+    if (!h.has_cracker) {
+      $("health-out").textContent = "Ni hashcat ni aircrack-ng trouvés.";
+      $("health-out").className = "status err";
+      return;
+    }
+    $("health-out").textContent = "OK — root actif, outils présents.";
+    $("health-out").className = "status ok";
+
+    const ifaces = await api("/api/interfaces");
+    const sel = $("iface-select");
+    sel.innerHTML = "";
+    ifaces.interfaces.forEach(i => {
+      const opt = document.createElement("option");
+      opt.value = i; opt.textContent = i;
+      sel.appendChild(opt);
+    });
+    unlock("step-scan");
+  } catch (e) {
+    $("health-out").textContent = "Erreur : " + e.message;
+    $("health-out").className = "status err";
+  }
+}
+
+$("btn-scan").addEventListener("click", async () => {
+  const iface = $("iface-select").value;
+  const logEl = $("scan-log");
+  logEl.textContent = "";
+  $("btn-scan").disabled = true;
+  try {
+    await api("/api/scan/start", { method: "POST", body: JSON.stringify({ interface: iface }) });
+    pollJob(logEl, (err, result) => {
+      $("btn-scan").disabled = false;
+      if (err) { alert("Scan échoué : " + err); return; }
+      const tbody = document.querySelector("#net-table tbody");
+      tbody.innerHTML = "";
+      result.networks.forEach(n => {
+        const tr = document.createElement("tr");
+        tr.className = "selectable";
+        tr.innerHTML = `<td>${n.ssid}</td><td>${n.bssid}</td><td>${n.channel}</td>`;
+        tr.addEventListener("click", () => {
+          document.querySelectorAll("#net-table tr").forEach(r => r.classList.remove("selected"));
+          tr.classList.add("selected");
+          selectedNetwork = n;
+          $("conf-bssid").value = n.bssid;
+          unlock("step-confirm");
+        });
+        tbody.appendChild(tr);
+      });
+      $("net-table").style.display = "table";
+    });
+  } catch (e) {
+    $("btn-scan").disabled = false;
+    alert("Erreur : " + e.message);
+  }
+});
+
+$("btn-confirm").addEventListener("click", async () => {
+  try {
+    const data = await api("/api/confirm", {
+      method: "POST",
+      body: JSON.stringify({
+        bssid: $("conf-bssid").value,
+        ssid: $("conf-ssid1").value,
+        ssid_confirm: $("conf-ssid2").value,
+        owner_ack: $("conf-ack").checked,
+      }),
+    });
+    $("confirm-status").textContent = `Cible confirmée : ${data.ssid} (${data.bssid})`;
+    $("confirm-status").className = "status ok";
+    unlock("step-capture");
+  } catch (e) {
+    $("confirm-status").textContent = "Erreur : " + e.message;
+    $("confirm-status").className = "status err";
+  }
+});
+
+$("btn-capture").addEventListener("click", async () => {
+  const logEl = $("capture-log");
+  logEl.textContent = "";
+  $("btn-capture").disabled = true;
+  try {
+    await api("/api/capture/start", {
+      method: "POST",
+      body: JSON.stringify({ channel: selectedNetwork ? selectedNetwork.channel : null }),
+    });
+    pollJob(logEl, (err, result) => {
+      $("btn-capture").disabled = false;
+      if (err) {
+        $("capture-status").textContent = "Erreur : " + err;
+        $("capture-status").className = "status err";
+        return;
+      }
+      $("capture-status").textContent = "Capture convertie, prête pour le cassage.";
+      $("capture-status").className = "status ok";
+      unlock("step-crack");
+    });
+  } catch (e) {
+    $("btn-capture").disabled = false;
+    $("capture-status").textContent = "Erreur : " + e.message;
+    $("capture-status").className = "status err";
+  }
+});
+
+$("btn-crack").addEventListener("click", async () => {
+  const logEl = $("crack-log");
+  logEl.textContent = "";
+  $("btn-crack").disabled = true;
+  try {
+    await api("/api/crack/start", {
+      method: "POST",
+      body: JSON.stringify({ wordlist: $("wordlist-path").value }),
+    });
+    pollJob(logEl, (err, result) => {
+      $("btn-crack").disabled = false;
+      if (err) {
+        $("crack-status").textContent = "Erreur : " + err;
+        $("crack-status").className = "status err";
+        return;
+      }
+      $("crack-status").textContent = result.found ? ("Résultat : " + result.found) : "Pas trouvé avec cette wordlist.";
+      $("crack-status").className = result.found ? "status ok" : "status err";
+      unlock("step-cleanup");
+    });
+  } catch (e) {
+    $("btn-crack").disabled = false;
+    $("crack-status").textContent = "Erreur : " + e.message;
+    $("crack-status").className = "status err";
+  }
+});
+
+$("btn-cleanup").addEventListener("click", async () => {
+  try {
+    await api("/api/cleanup", { method: "POST" });
+    $("cleanup-status").textContent = "Carte remise en mode normal.";
+    $("cleanup-status").className = "status ok";
+  } catch (e) {
+    $("cleanup-status").textContent = "Erreur : " + e.message;
+    $("cleanup-status").className = "status err";
+  }
+});
+
+init();
+</script>
+</body>
+</html>
